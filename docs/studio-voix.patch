@@ -1,0 +1,143 @@
+--- a/src/lib/DiagPanel/services/diagAudioAssistant.ts
++++ b/src/lib/DiagPanel/services/diagAudioAssistant.ts
+@@ -17,16 +17,34 @@
+ async function guardedSpeak(audioAssistantRef: any, opts: GuardedSpeakOptions) {
+   if (!opts.enabled) return;
+
+-  await audioAssistantRef?.speak({
+-    text: opts.text,
+-    lang: opts.lang,
+-    voice: opts.voice ?? 'alloy',
+-    key: opts.key,
+-    category: opts.category ?? 'diag',
+-    persist: opts.persist ?? true,
+-    autoplay: opts.autoplay ?? true,
+-    volume: opts.volume ?? 1
+-  });
++  try {
++    await audioAssistantRef?.speak({
++      text: opts.text,
++      lang: opts.lang,
++      voice: opts.voice ?? 'alloy',
++      key: opts.key,
++      category: opts.category ?? 'diag',
++      persist: opts.persist ?? true,
++      autoplay: opts.autoplay ?? true,
++      volume: opts.volume ?? 1
++    });
++  } catch {
++    // Voice is optional. A failed prompt must not prevent the mismatch dialog.
++    try {
++      if (opts.autoplay === false || typeof window === 'undefined') return;
++      const synth = window.speechSynthesis;
++      if (!synth || synth.speaking || synth.pending) return;
++      const voice = synth.getVoices().find(v => v.localService && v.lang.startsWith(opts.lang));
++      if (!voice) return;
++      const speech = new SpeechSynthesisUtterance(opts.text);
++      speech.voice = voice;
++      speech.lang = voice.lang;
++      speech.volume = opts.volume ?? 1;
++      synth.speak(speech);
++    } catch {
++      // The visual instructions remain available on devices without local speech.
++    }
++  }
+ }
+
+ export async function speakDiagIntroMessage(
+--- a/src/lib/components/AudioAssistantPlayer/AudioAssistantPlayer.svelte
++++ b/src/lib/components/AudioAssistantPlayer/AudioAssistantPlayer.svelte
+@@ -1,7 +1,4 @@
+-<script lang="ts">
+-  import { apiRequest } from '../../../services/apiClient';
+-  import { ENDPOINTS } from '../../../services/config';
+-
++<script module lang="ts">
+   export type AudioAssistantLang = 'fr' | 'en';
+
+   export type AudioAssistantSpeakPayload = {
+@@ -15,6 +12,11 @@
+     autoplay?: boolean;
+     volume?: number;
+   };
++</script>
++
++<script lang="ts">
++  import { apiRequest } from '../../../services/apiClient';
++  import { ENDPOINTS } from '../../../services/config';
+
+   type StreamTTSResponse = {
+     audio_url: string;
+@@ -41,6 +43,7 @@
+     ((payload: { key?: string; text: string; error: unknown }) => void) | null = null;
+
+   let audioEl: HTMLAudioElement | null = null;
++  let activeRequest: AbortController | null = null;
+   let currentUrl = '';
+   let currentKey = '';
+   let currentText = '';
+@@ -59,7 +62,8 @@
+   }
+
+   async function fetchAudioUrl(
+-    payload: AudioAssistantSpeakPayload
++    payload: AudioAssistantSpeakPayload,
++    signal?: AbortSignal
+   ): Promise<{ url: string; cached: boolean }> {
+     const localCacheKey = buildCacheKey(payload);
+     const cachedUrl = memoryUrlCache.get(localCacheKey);
+@@ -85,7 +89,8 @@
+           'Content-Type': 'application/json'
+         }
+       },
+-      false
++      false,
++      (resource, init) => fetch(resource, { ...init, signal })
+     );
+
+     const body = response.body as StreamTTSResponse;
+@@ -115,10 +120,17 @@
+   }
+
+   export async function speak(payload: AudioAssistantSpeakPayload): Promise<void> {
++    activeRequest?.abort();
++    const controller = new AbortController();
++    activeRequest = controller;
++    const timeout = setTimeout(() => {
++      controller.abort();
++      if (activeRequest === controller) audioEl?.pause();
++    }, 4000);
++
+     try {
+-      const { url } = await fetchAudioUrl(payload);
+-
+-      if (!audioEl) return;
++      const { url } = await fetchAudioUrl(payload, controller.signal);
++      if (activeRequest !== controller || !audioEl) return;
+
+       currentUrl = url;
+       currentKey = payload.key ?? '';
+@@ -139,16 +151,23 @@
+         await audioEl.play();
+       }
+     } catch (error) {
++      if (activeRequest !== controller) return;
++      memoryUrlCache.delete(buildCacheKey(payload));
+       onError?.({
+         key: payload.key,
+         text: payload.text,
+         error
+       });
+       throw error;
++    } finally {
++      clearTimeout(timeout);
++      if (activeRequest === controller) activeRequest = null;
+     }
+   }
+
+   export function stop() {
++    activeRequest?.abort();
++    activeRequest = null;
+     if (!audioEl) return;
+     audioEl.pause();
+     audioEl.currentTime = 0;

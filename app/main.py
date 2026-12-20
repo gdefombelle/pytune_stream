@@ -15,6 +15,7 @@ from simple_logger.logger import get_logger, SimpleLogger
 from pytune_configuration.sync_config_singleton import config, SimpleConfig
 from app.routers.sse_router import router as sse_router
 from app.routers.livekit_router import router as livekit_router
+from app.routers.audio_tts_router import router as tts_router
 
 # 📜 Initialisation
 if config is None: config = SimpleConfig()
@@ -108,6 +109,7 @@ else:
 # 🔗 Inclure les routers
 app.include_router(sse_router)
 app.include_router(livekit_router)
+app.include_router(tts_router)
 
 # 📄 Gestion des erreurs FastAPI
 from fastapi.exceptions import RequestValidationError
